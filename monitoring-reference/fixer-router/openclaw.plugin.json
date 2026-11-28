@@ -1,0 +1,28 @@
+{
+  "id": "fixer-router",
+  "name": "Fixer Router",
+  "description": "Deterministic inbound router for specific Fixer Telegram flight/price tracking intake messages.",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "workspaceDir",
+      "telegramAccountId",
+      "timezone"
+    ],
+    "properties": {
+      "workspaceDir": {
+        "type": "string"
+      },
+      "telegramAccountId": {
+        "type": "string"
+      },
+      "timezone": {
+        "type": "string"
+      }
+    }
+  }
+}
