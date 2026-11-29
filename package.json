@@ -1,0 +1,13 @@
+{
+  "name": "fixer-local",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node local/cli.mjs",
+    "reset": "node local/cli.mjs --reset",
+    "test": "node --test"
+  }
+}
