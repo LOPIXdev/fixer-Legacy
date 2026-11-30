@@ -13,6 +13,9 @@ import {
   renderTaskList,
 } from "../monitoring-reference/fixer-router/flight-tasks.mjs";
 import { parseLocalIntake } from "./intake.mjs";
+import { DEFAULT_FIXTURE, FIXTURE_IDS } from "./fixtures.mjs";
+import { monitoringProblem, renderCheck, renderMonitoringStatus, runDueChecks } from "./monitor.mjs";
+import { currentTime, istanbulMinute, nextOccurrence, parseIstanbulMinute, TIME_ZONE } from "./schedule.mjs";
 
 const DRAFT_TTL_MS = 15 * 60 * 1000;
 const APPROVE = "takibi onayliyorum";
@@ -20,7 +23,8 @@ const ACTIVATE = "takibi etkinlestir";
 const CANCEL = "gorev iptal";
 const DETAIL = "gorev detay";
 const DRY_RUN = "gorev dry-run";
-const COMMANDS = new Set([APPROVE, ACTIVATE, CANCEL, DETAIL, DRY_RUN]);
+const CHECK_HISTORY = "kontrol gecmisi";
+const COMMANDS = new Set([APPROVE, ACTIVATE, CANCEL, DETAIL, DRY_RUN, CHECK_HISTORY]);
 const APPROVAL_NEEDS_ID = "Tek başına onay yeterli değil. Son takip taslağındaki 'takibi onaylıyorum <taslak ID>' komutunu yaz.";
 const STALE_DRAFT = "Taslak bulunamadı ya da güncel değil. Takip isteğini tekrar yaz.";
 const MISSING_TASK = "Bu tam ID ile kayıtlı görev bulunamadı. 'görevleri listele' ile güncel ID'leri kontrol et.";
@@ -29,9 +33,10 @@ function isCurrent(draft, now) {
   return draft && now < draft.createdAt + DRAFT_TTL_MS;
 }
 
-function reviewDraft(store, draft, now) {
+function reviewDraft(store, draft, injectedNow) {
   const { data, issues } = draft;
   return store.update(state => {
+    const now = currentTime(state, injectedNow);
     if (issues.length) {
       state.draft = null;
       return renderNaturalMonitoringDraft(data, { issues });
@@ -45,8 +50,9 @@ function reviewDraft(store, draft, now) {
   });
 }
 
-function approveDraft(store, id, now) {
+function approveDraft(store, id, injectedNow) {
   return store.update(state => {
+    const now = currentTime(state, injectedNow);
     const draft = state.draft;
     if (!isCurrent(draft, now) || draft.id !== id) return STALE_DRAFT;
 
@@ -76,6 +82,8 @@ function approveDraft(store, id, now) {
 function activateTask(task, now) {
   if (task.status === "cancelled") return "Bu görev iptal edildi. Yeni bir takip taslağı oluştur.";
   if (task.status === "active") return `Yerel izleme planı zaten etkin.\nGörev ID: ${task.id}`;
+  const problem = monitoringProblem(task);
+  if (problem) return problem;
 
   // L1 adds this transition. Product V0.5 stopped at manual-only approval.
   task.updated_at = new Date(now).toISOString();
@@ -83,28 +91,103 @@ function activateTask(task, now) {
   task.schedule_mode = "local_fixture";
   task.monitoring.scheduled = true;
   task.monitoring.activated_at = task.updated_at;
+  task.monitoring.next_check_at = nextOccurrence(task.monitoring.schedule, now);
+  task.monitoring.alert_sent = false;
   return `Yerel fixture izleme planı etkinleştirildi.\nGörev ID: ${task.id}\nFiyat Alarmı koşulu: ${task.monitoring.alert_condition}\nPlan kaydedildi. İlk kontrol henüz yapılmadı.`;
 }
 
-export function handleMessage(store, input, now = Date.now()) {
+function renderTick(state, now) {
+  const { checks, alerts, problems, pending } = runDueChecks(state, now);
+  const fixture = state.fixture_id ?? DEFAULT_FIXTURE;
+  const lines = [
+    `${istanbulMinute(now)} (${TIME_ZONE}) · Fixture: ${fixture} (kurgusal veri)`,
+    `Kontrol: ${checks.length} · Yeni yerel alarm: ${alerts.length}`,
+    ...checks.map(renderCheck),
+    ...problems,
+    ...alerts.map(event => event.message),
+  ];
+  if (pending) lines.push("Vadesi gelen başka kontroller var. 'alarmları kontrol et' ile devam et.");
+  return lines.join("\n");
+}
+
+function handleMonitoringMessage(store, text, injectedNow) {
+  if (text === "alarmlari kontrol et") {
+    return store.update(state => renderTick(state, currentTime(state, injectedNow)));
+  }
+  if (text === "fiyat alarmlari") {
+    const events = store.read().outbox ?? [];
+    return [
+      `Yerel alarm kutusu (${events.length})`,
+      ...events.map(event => `${event.id}\n${event.message}`),
+    ].join("\n\n");
+  }
+  if (text === "saat") {
+    const state = store.read();
+    const clock = state.clock_at == null ? "sistem saati" : "fixture saati";
+    return `${istanbulMinute(currentTime(state, injectedNow))} (${TIME_ZONE}, ${clock})`;
+  }
+
+  const fixture = /^(?:fixture sec)(?: (.+))?$/.exec(text);
+  if (fixture) {
+    const id = fixture[1];
+    if (!FIXTURE_IDS.includes(id)) return `Fixture seç: ${FIXTURE_IDS.join(", ")}`;
+    return store.update(state => {
+      state.fixture_id = id;
+      return `Fixture seçildi: ${id} (kurgusal veri).`;
+    });
+  }
+
+  const clock = /^saati (kur|ilerlet)(?: (.+))?$/.exec(text);
+  if (!clock) return null;
+  const [, action, local] = clock;
+  const now = parseIstanbulMinute(local ?? "");
+  if (!Number.isFinite(now)) return `Saat için YYYY-AA-GG SS:DD biçimini kullan (${TIME_ZONE}).`;
+  return store.update(state => {
+    if (action === "kur") {
+      if (state.clock_at != null || state.tasks.length || state.draft) {
+        return "Fixture saati taslak veya görev oluşturmadan önce kurulabilir.";
+      }
+      state.clock_at = now;
+      return `Fixture saati kuruldu: ${istanbulMinute(now)} (${TIME_ZONE}).`;
+    }
+    if (state.clock_at == null) return "Önce 'saati kur YYYY-AA-GG SS:DD' ile fixture saatini başlat.";
+    if (now <= state.clock_at) return "Fixture saati yalnızca ileri alınabilir.";
+    state.clock_at = now;
+    return renderTick(state, now);
+  });
+}
+
+export function handleMessage(store, input, injectedNow = Date.now()) {
   const text = normalizeTurkishAscii(input);
   const words = input.trim().split(/\s+/);
   const id = words.pop();
   const command = normalizeTurkishAscii(words.join(" "));
 
-  if (command === APPROVE) return approveDraft(store, id, now);
+  if (command === APPROVE) return approveDraft(store, id, injectedNow);
   if (parseApprovalIntent(text) || hasNaturalMonitoringApproval(text)) return APPROVAL_NEEDS_ID;
   if (text === "gorevleri listele") return renderTaskList(store.read().tasks);
   if (COMMANDS.has(text)) return "Tam görev ID'si gerekli. 'görevleri listele' ile ID'yi gör.";
 
-  if (command === DETAIL || command === DRY_RUN) {
+  const monitoringReply = handleMonitoringMessage(store, text, injectedNow);
+  if (monitoringReply !== null) return monitoringReply;
+
+  if (command === DETAIL || command === DRY_RUN || command === CHECK_HISTORY) {
     const task = store.read().tasks.find(saved => saved.id === id);
     if (!task) return MISSING_TASK;
-    return command === DETAIL ? renderTaskDetailResponse(task) : renderTaskDryRunResponse(task, { local: true });
+    if (command === CHECK_HISTORY) {
+      const checks = task.monitoring.checks ?? [];
+      return [`Kontrol geçmişi (${checks.length})`, ...checks.map(renderCheck)].join("\n");
+    }
+    if (command === DRY_RUN) return renderTaskDryRunResponse(task, { local: true });
+    const next = task.monitoring.next_check_at;
+    const localTime = next ? `${istanbulMinute(Date.parse(next))} (${TIME_ZONE})` : null;
+    const view = { ...task, monitoring: { ...task.monitoring, next_check_at: localTime } };
+    return `${renderTaskDetailResponse(view)}\n\n${renderMonitoringStatus(task)}`;
   }
 
   if (command === ACTIVATE || command === CANCEL) {
     return store.update(state => {
+      const now = currentTime(state, injectedNow);
       const task = state.tasks.find(saved => saved.id === id);
       if (!task) return MISSING_TASK;
       if (command === ACTIVATE) return activateTask(task, now);
@@ -120,5 +203,5 @@ export function handleMessage(store, input, now = Date.now()) {
   }
 
   const draft = parseLocalIntake(input);
-  return draft ? reviewDraft(store, draft, now) : "Bir uçak bileti takip isteği yaz veya 'görevleri listele' komutunu kullan.";
+  return draft ? reviewDraft(store, draft, injectedNow) : "Bir uçak bileti takip isteği yaz veya 'görevleri listele' komutunu kullan.";
 }

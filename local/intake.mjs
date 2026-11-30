@@ -4,18 +4,13 @@ import {
   normalizeTurkishAscii,
   parseNaturalMonitoringIntent,
 } from "../monitoring-reference/fixer-router/flight-tasks.mjs";
+import { FIXTURE_CURRENCY, FIXTURE_SOURCE } from "./fixtures.mjs";
+import { conditionText, isPriceAmount } from "./price.mjs";
+import { fixtureSchedule } from "./schedule.mjs";
 
 export const EXAMPLE = "İzmir'den Ankara'ya uçak bileti fiyatını Eylül-Kasım 2027 için yerel fixture kaynağında günde 2 kez takip et. 6.000 TL altına düşerse haber ver.";
 
 const MONTHS = "Ocak Subat Mart Nisan Mayis Haziran Temmuz Agustos Eylul Ekim Kasim Aralik".split(" ");
-
-// Product V0.5's daily and Monday check slots, stored as local time for L2.
-const FIXTURE_SCHEDULES = {
-  "gunde 1 kere": { label: "günde 1 kez", times: ["09:00"], weekdays: null },
-  "gunde 2 kere": { label: "günde 2 kez", times: ["09:00", "18:00"], weekdays: null },
-  "gunde 3 kere": { label: "günde 3 kez", times: ["08:00", "14:00", "20:00"], weekdays: null },
-  "haftada 1 kere": { label: "haftada 1 kez (Pazartesi)", times: ["09:00"], weekdays: [1] },
-};
 
 function getSchedule(text, frequency) {
   const cadenceTokens = text.match(/\b(?:gunde|haftada|saatte|dakikada|gunluk|haftalik|her gun|her hafta)\b/g);
@@ -23,8 +18,7 @@ function getSchedule(text, frequency) {
   if (/^(gunde|haftada)$/.test(cadenceTokens[0]) && !/\b(?:gunde|haftada) \d+ (?:kez|kere|defa)\b/.test(text)) return null;
 
   const key = { gunluk: "gunde 1 kere", haftalik: "haftada 1 kere" }[frequency] ?? frequency;
-  const schedule = FIXTURE_SCHEDULES[key];
-  return schedule ? { ...schedule, timezone: "Europe/Istanbul" } : null;
+  return fixtureSchedule(key);
 }
 
 function getPriceRule(input) {
@@ -39,12 +33,10 @@ function getPriceRule(input) {
   if (!conditionPhrase) return null;
 
   const threshold = extractThreshold(`${amount} TL`);
-  if (!(threshold > 0) || !Number.isSafeInteger(Math.round(threshold * 100))) return null;
+  if (!isPriceAmount(threshold)) return null;
 
   const condition = extractCondition(conditionPhrase);
-  const formatted = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 2 }).format(threshold);
-  const text = condition === "lt" ? "altına düşerse" : "üstüne çıkarsa";
-  return { condition, threshold, currency: "TRY", alertCondition: `${formatted} TL ${text} haber ver` };
+  return { condition, threshold, currency: FIXTURE_CURRENCY, alertCondition: `${conditionText(condition, threshold)} haber ver` };
 }
 
 export function parseLocalIntake(input) {
@@ -75,7 +67,7 @@ export function parseLocalIntake(input) {
     origin: validRoute ? parsed.origin : "",
     destination: validRoute ? parsed.destination : "",
     dateWindow: validDate ? parsed.dateWindow : "",
-    source: safeSource ? "yerel fixture" : "",
+    source: safeSource ? FIXTURE_SOURCE : "",
     frequency: schedule?.label ?? "",
     schedule,
     ...rule,

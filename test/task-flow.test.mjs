@@ -158,7 +158,7 @@ test("list, detail, dry run, separate activation and cancellation require exact 
   assert.equal(active.status, "active");
   assert.equal(active.schedule_mode, "local_fixture");
   assert.equal(active.monitoring.scheduled, true);
-  assert.equal(active.monitoring.next_check_at, null);
+  assert.equal(active.monitoring.next_check_at, "2027-01-01T15:00:00.000Z");
   assert.equal(active.cron_enabled, false);
   assert.match(send(`takibi etkinleştir ${id}`, NOW + 2000), /zaten etkin/);
   assert.deepEqual(store.read().tasks, [active]);

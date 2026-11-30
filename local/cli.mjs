@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
+import { FIXTURE_IDS } from "./fixtures.mjs";
 import { EXAMPLE } from "./intake.mjs";
 import { handleMessage } from "./session.mjs";
 import { openLocalStore } from "./store.mjs";
@@ -15,6 +16,13 @@ görev detay <görev ID>
 görev dry-run <görev ID>
 takibi etkinleştir <görev ID>
 görev iptal <görev ID>
+fixture seç <${FIXTURE_IDS.join(" | ")}>
+saat
+saati kur YYYY-AA-GG SS:DD  (Europe/Istanbul, taslaktan önce)
+saati ilerlet YYYY-AA-GG SS:DD
+alarmları kontrol et
+kontrol geçmişi <görev ID>
+fiyat alarmları
 çıkış`;
 
 async function main() {
@@ -33,6 +41,9 @@ async function main() {
       store.update(state => {
         state.draft = null;
         state.tasks = [];
+        delete state.clock_at;
+        delete state.fixture_id;
+        delete state.outbox;
       });
       console.log("Yerel FIXER oturumu sıfırlandı.");
       return;
