@@ -5,8 +5,11 @@ import { FIXTURE_IDS } from "./fixtures.mjs";
 import { EXAMPLE } from "./intake.mjs";
 import { handleMessage } from "./session.mjs";
 import { openLocalStore } from "./store.mjs";
+import { runWalkthrough } from "./walkthrough.mjs";
 
 const help = `FIXER • Yerel uçak bileti takibi
+Fiyatlar kurgusal fixture verisidir. Yerel kontrolleri komutla çalıştırırsın.
+Bildirimler yerel alarm kutusuna kaydedilir.
 
 ${EXAMPLE}
 
@@ -27,16 +30,21 @@ fiyat alarmları
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.length && (args.length !== 1 || !["--help", "--reset"].includes(args[0]))) {
-    throw new Error("Kullanım: npm start, npm start -- --help veya npm run reset");
+  if (args.length && (args.length !== 1 || !["--help", "--reset", "--demo"].includes(args[0]))) {
+    throw new Error("Kullanım: npm start, npm start -- --help, npm run demo veya npm run reset");
   }
   if (args[0] === "--help") {
     console.log(help);
     return;
   }
 
-  const store = openLocalStore(fileURLToPath(new URL("../.fixer-local", import.meta.url)));
+  const directory = args[0] === "--demo" ? ":memory:" : fileURLToPath(new URL("../.fixer-local", import.meta.url));
+  const store = openLocalStore(directory);
   try {
+    if (args[0] === "--demo") {
+      runWalkthrough(store);
+      return;
+    }
     if (args[0] === "--reset") {
       store.update(state => {
         state.draft = null;

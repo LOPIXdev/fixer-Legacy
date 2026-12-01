@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export function openLocalStore(directory) {
-  mkdirSync(directory, { recursive: true });
-  const db = new DatabaseSync(join(directory, "tasks.sqlite"));
+  // The scripted walkthrough uses the same registry in a fresh, disposable database.
+  if (directory !== ":memory:") mkdirSync(directory, { recursive: true });
+  const db = new DatabaseSync(directory === ":memory:" ? directory : join(directory, "tasks.sqlite"));
   try {
     db.exec(`
       PRAGMA busy_timeout = 5000;

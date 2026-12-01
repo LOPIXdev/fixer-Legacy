@@ -69,7 +69,7 @@ function evaluatePrice(state, task, check, observation) {
       "🔔 Fiyat Alarmı!",
       `📊 ${task.route.origin} → ${task.route.destination}`,
       `💰 Güncel: ${formatPrice(observation.amount)}`,
-      `🎯 Hedef: ${conditionText(monitoring.condition, monitoring.threshold)}`,
+      `🎯 Koşul sağlandı: ${conditionText(monitoring.condition, monitoring.threshold)}`,
       `📎 Kaynak: ${observation.source} (${check.fixture_id}, kurgusal veri)`,
     ].join("\n"),
   };
@@ -132,21 +132,31 @@ const resultLabels = {
   observation_failed: "Gözlem başarısız",
 };
 
-export function renderCheck(check) {
+export function renderCheck(check, { showTask = false } = {}) {
   const detail = check.observation ? formatPrice(check.observation.amount) : check.reason;
   let alarm = check.outbox_id ? "Yerel alarm kaydedildi" : "Yeni alarm yok";
   if (check.rearmed) alarm = "Alarm yeniden hazır";
-  return `${istanbulMinute(Date.parse(check.due_at))} — ${check.task_id} — ${resultLabels[check.result]} · ${detail} · ${alarm} [${check.fixture_id}]`;
+  if (check.result === "matched" && !check.outbox_id) alarm += " (bu eşleşme için alarm zaten kayıtlı)";
+  const due = istanbulMinute(Date.parse(check.due_at));
+  const checked = istanbulMinute(Date.parse(check.checked_at));
+  const time = due === checked ? due : `${due} planı, ${checked} kontrolü`;
+  const task = showTask ? `${check.task_id} — ` : "";
+  return `${task}${time} — ${resultLabels[check.result]} · ${detail} · ${alarm} [${check.fixture_id}, kurgusal]`;
 }
 
 export function renderMonitoringStatus(task) {
-  const last = task.monitoring.last_observation;
-  const latest = task.monitoring.checks?.at(-1);
+  const { last_observation: last, checks = [], condition, threshold } = task.monitoring;
+  const latest = checks.at(-1);
+  const lastAlert = checks.findLast(check => check.outbox_id);
   const price = last
-    ? `${formatPrice(last.amount)} (${last.source}, ${istanbulMinute(Date.parse(last.observed_at))})`
+    ? `${formatPrice(last.amount)} (${last.source}, kurgusal, ${istanbulMinute(Date.parse(last.observed_at))})`
+    : "henüz yok";
+  const reason = lastAlert
+    ? `${formatPrice(lastAlert.observation.amount)} · ${conditionText(condition, threshold)} (yerel alarm kutusuna kaydedildi)`
     : "henüz yok";
   return [
     `Son başarılı fiyat: ${price}`,
     `Son kontrol: ${latest ? renderCheck(latest) : "henüz yok"}`,
+    `Son alarm nedeni: ${reason}`,
   ].join("\n");
 }

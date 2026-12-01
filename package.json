@@ -7,6 +7,7 @@
   },
   "scripts": {
     "start": "node local/cli.mjs",
+    "demo": "node local/cli.mjs --demo",
     "reset": "node local/cli.mjs --reset",
     "test": "node --test"
   }

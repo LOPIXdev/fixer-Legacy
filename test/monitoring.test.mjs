@@ -128,6 +128,7 @@ test("boundary, malformed, wrong-currency and failed observations preserve the l
   const detail = send(`görev detay ${id}`);
   assert.match(detail, /Son başarılı fiyat: 780 TL/);
   assert.match(detail, /Son kontrol:.*Gözlem başarısız/);
+  assert.match(detail, /Son alarm nedeni: 780 TL · 800 TL altına düşerse \(yerel alarm kutusuna kaydedildi\)/);
   assert.match(advance(5), /Koşul sağlandı · 760 TL · Yeni alarm yok/);
   assert.equal(read().outbox.length, 1);
 });
@@ -190,4 +191,5 @@ test("two processes ticking the same due time record each occurrence and local e
   assert.equal(replies.filter(reply => /Kontrol: 0 · Yeni yerel alarm: 0/.test(reply.stdout)).length, 1);
   assert.equal(read().tasks[0].monitoring.checks.length, 2);
   assert.equal(read().outbox.length, 1);
+  assert.match(send(`kontrol geçmişi ${id}`), /2027-01-04 09:00 planı, 2027-01-04 18:00 kontrolü/);
 });

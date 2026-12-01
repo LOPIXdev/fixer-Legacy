@@ -8,7 +8,6 @@ import {
   renderNaturalMonitoringApprovalResponse,
   renderNaturalMonitoringDraft,
   renderNaturalMonitoringDuplicateResponse,
-  renderTaskDetailResponse,
   renderTaskDryRunResponse,
   renderTaskList,
 } from "../monitoring-reference/fixer-router/flight-tasks.mjs";
@@ -28,6 +27,11 @@ const COMMANDS = new Set([APPROVE, ACTIVATE, CANCEL, DETAIL, DRY_RUN, CHECK_HIST
 const APPROVAL_NEEDS_ID = "Tek başına onay yeterli değil. Son takip taslağındaki 'takibi onaylıyorum <taslak ID>' komutunu yaz.";
 const STALE_DRAFT = "Taslak bulunamadı ya da güncel değil. Takip isteğini tekrar yaz.";
 const MISSING_TASK = "Bu tam ID ile kayıtlı görev bulunamadı. 'görevleri listele' ile güncel ID'leri kontrol et.";
+const TASK_STATUS = {
+  approved_manual_only: "Onaylandı, yerel izleme kapalı.",
+  active: "Yerel izleme planı etkin.",
+  cancelled: "İptal edildi. Yeni kontrol planlanmaz.",
+};
 
 function isCurrent(draft, now) {
   return draft && now < draft.createdAt + DRAFT_TTL_MS;
@@ -93,7 +97,36 @@ function activateTask(task, now) {
   task.monitoring.activated_at = task.updated_at;
   task.monitoring.next_check_at = nextOccurrence(task.monitoring.schedule, now);
   task.monitoring.alert_sent = false;
-  return `Yerel fixture izleme planı etkinleştirildi.\nGörev ID: ${task.id}\nFiyat Alarmı koşulu: ${task.monitoring.alert_condition}\nPlan kaydedildi. İlk kontrol henüz yapılmadı.`;
+  return [
+    "Yerel fixture izleme planı etkinleştirildi.",
+    `Görev ID: ${task.id}`,
+    `Fiyat Alarmı koşulu: ${task.monitoring.alert_condition}`,
+    `Sonraki kontrol: ${istanbulMinute(Date.parse(task.monitoring.next_check_at))} (${TIME_ZONE})`,
+    "Sonraki güvenli adım: Fixture saatini ilerlet veya 'alarmları kontrol et' yaz.",
+  ].join("\n");
+}
+
+function renderLocalTaskDetail(task) {
+  const { id, status, monitoring, route, dates } = task;
+  const { schedule, next_check_at: next } = monitoring;
+  const nextCheck = next ? `${istanbulMinute(Date.parse(next))} (${TIME_ZONE})` : "yok";
+  const nextStep = status === "approved_manual_only"
+    ? `Sonraki güvenli adım: 'görev dry-run ${id}' ile planı gör. Ayrı onay için 'takibi etkinleştir ${id}' yaz.`
+    : `Kontrol geçmişi için 'kontrol geçmişi ${id}', yerel bildirimler için 'fiyat alarmları' yaz.`;
+  return [
+    "Görev detayı",
+    `ID: ${id}`,
+    `Durum: ${status} — ${TASK_STATUS[status]}`,
+    `Rota: ${route.origin} → ${route.destination} · ${dates.raw}`,
+    "Kaynak: yerel fixture (kurgusal fiyat verisi)",
+    `Yerel plan: ${schedule.label} · ${schedule.times.join(", ")} (${schedule.timezone})`,
+    `Fiyat Alarmı koşulu: ${monitoring.alert_condition}`,
+    `Sonraki kontrol: ${nextCheck}`,
+    renderMonitoringStatus(task),
+    "",
+    nextStep,
+    ...(status === "active" ? [`Yerel planı durdurmak için 'görev iptal ${id}' yaz.`] : []),
+  ].join("\n");
 }
 
 function renderTick(state, now) {
@@ -102,7 +135,7 @@ function renderTick(state, now) {
   const lines = [
     `${istanbulMinute(now)} (${TIME_ZONE}) · Fixture: ${fixture} (kurgusal veri)`,
     `Kontrol: ${checks.length} · Yeni yerel alarm: ${alerts.length}`,
-    ...checks.map(renderCheck),
+    ...checks.map(check => renderCheck(check, { showTask: true })),
     ...problems,
     ...alerts.map(event => event.message),
   ];
@@ -118,6 +151,7 @@ function handleMonitoringMessage(store, text, injectedNow) {
     const events = store.read().outbox ?? [];
     return [
       `Yerel alarm kutusu (${events.length})`,
+      "Bildirimler FIXER'ın yerel kayıtlarıdır.",
       ...events.map(event => `${event.id}\n${event.message}`),
     ].join("\n\n");
   }
@@ -176,13 +210,10 @@ export function handleMessage(store, input, injectedNow = Date.now()) {
     if (!task) return MISSING_TASK;
     if (command === CHECK_HISTORY) {
       const checks = task.monitoring.checks ?? [];
-      return [`Kontrol geçmişi (${checks.length})`, ...checks.map(renderCheck)].join("\n");
+      return [`Kontrol geçmişi (${checks.length}) · ${TIME_ZONE}`, ...checks.map(check => renderCheck(check))].join("\n");
     }
     if (command === DRY_RUN) return renderTaskDryRunResponse(task, { local: true });
-    const next = task.monitoring.next_check_at;
-    const localTime = next ? `${istanbulMinute(Date.parse(next))} (${TIME_ZONE})` : null;
-    const view = { ...task, monitoring: { ...task.monitoring, next_check_at: localTime } };
-    return `${renderTaskDetailResponse(view)}\n\n${renderMonitoringStatus(task)}`;
+    return renderLocalTaskDetail(task);
   }
 
   if (command === ACTIVATE || command === CANCEL) {
@@ -198,7 +229,7 @@ export function handleMessage(store, input, injectedNow = Date.now()) {
       task.monitoring.scheduled = false;
       task.monitoring.next_check_at = null;
       if (state.draft?.taskId === id) state.draft = null;
-      return `Görev iptal edildi.\nGörev ID: ${id}`;
+      return `Görev iptal edildi. Yeni kontrol planlanmaz.\nGörev ID: ${id}`;
     });
   }
 
